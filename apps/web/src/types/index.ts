@@ -182,6 +182,8 @@ export interface Match {
   createdAt?: string;
   players?: MatchPlayer[];
   events?: MatchEvent[];
+  /** 玩家维度的比赛列表（/players/:id/matches）返回「我在这场的数据」 */
+  player?: MatchPlayer | null;
   playerCount?: number;
   evidenceDeadline?: string | null;
   /** 是否为已公布赛果（仅参赛玩家/管理员能看到未公布比赛） */

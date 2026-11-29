@@ -304,7 +304,7 @@ export function PlayerPage() {
                 </thead>
                 <tbody>
                   {matchHistory.items.map((m) => {
-                    const me = m.players?.find((p) => p.userId === userId);
+                    const me = m.player ?? m.players?.find((p) => p.userId === userId);
                     return (
                       <tr key={m.id}>
                         <td>

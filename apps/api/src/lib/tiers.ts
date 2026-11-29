@@ -14,15 +14,16 @@ export function getSeasonTier(db: DB, seasonId: number, points: number): RankTie
   return rows[0] ?? null;
 }
 
-/** 历史（lifetime）段位 */
+/** 历史（lifetime）段位：积分下限按 0 兜底（低于 0 仍归最低段位，避免出现「未定级」） */
 export function getLifetimeTier(db: DB, points: number): RankTierRow | null {
+  const effective = Math.max(0, points);
   const row = db
     .prepare(
       `SELECT * FROM rank_tiers
        WHERE kind = 'lifetime' AND season_id IS NULL AND min_points <= ?
        ORDER BY min_points DESC LIMIT 1`,
     )
-    .get(points) as RankTierRow | undefined;
+    .get(effective) as RankTierRow | undefined;
   return row ?? null;
 }
 

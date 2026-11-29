@@ -21,3 +21,4 @@ coverage/
 
 .deploy-tmp/
 *.tgz
+*.zip
