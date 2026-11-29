@@ -100,3 +100,30 @@ RCON:     xbedsync ping → 请求 https://xbed.xuanjian.top/api/ingest/ping
 | 23.6 积分 | ✅ +5/−5/0、幂等、排行榜、段位（单测覆盖） |
 | 23.7 申诉 | ✅ 48h 期限与处理记录（单测覆盖） |
 | 23.8 生产部署 | ✅ 域名、HTTPS、独立进程/数据库/目录、备份脚本、运维文档 |
+
+## 6. 补录参赛者与海报三维皮肤（2026-11-29）
+
+### 6.1 补录参赛者（比赛结束后才注册 / 补报）
+
+背景：玩家 `cjlzhitong` 在比赛打完后才注册账号并补报，插件上报时 `match_players.game_id` 有行但 `user_id` 为空，因此历史比赛不计成绩。
+
+- 后端新增 `creditLatePlayer()`（`apps/api/src/lib/settlement.ts`）+ `POST /admin/matches/:id/credit-player`（`apps/api/src/routes/admin/matches.ts`）。
+- 行为：绑定 `match_players.user_id` → 已结算比赛按胜负规则追溯写 `point_transactions`（幂等）→ 重算 `player_statistics`/`lifetime_statistics`/`rank_history` → 追加 `match_results` 版本 → 站内通知 → 审计 `match.credit_player`。
+- 后台「比赛审核」页玩家表新增「账号」列（未关联显示黄色「未关联」徽标）与「补录」按钮（弹窗填备注）。
+- 单测 `apps/api/tests/credit-player.test.ts` 6 项（结算后补录、幂等、未结算仅绑定、未报名 409、无该 gameId 404、非管理员 403）。
+- 生产实测（match 30，`temple` 3v3v3v3，败方）：`pointsDelta -10`，积分 60 → 50，赛季统计 1 场 1 负、击杀 2、死亡 5，段位「白银」；重复调用 `linkedRows: 0` 不重复加分；玩家端赛事详情、排行榜、通知均已同步。
+
+### 6.2 海报皮肤改为三维渲染（与官网 GMIRS 导出一致）
+
+- 新增 `apps/web/src/lib/skin3d.ts`：动态 `import('skinview3d')`，`SkinViewer` 640×800、`zoom 1.05`、`pixelRatio 2`、`preserveDrawingBuffer`、冻结动画取站姿首帧，`toDataURL` 后转 `HTMLImageElement` 供 Canvas 合成；失败返回 `null` 并回退旧 2D 拼图。
+- 依赖：`skinview3d@^3.4.2` + `three@^0.164.1`，独立 chunk `assets/skinview3d-*.js` 约 515 KB（gzip 129 KB），不进入首屏。
+- 无皮肤玩家：内置默认形象 `apps/web/public/default-skin.png`（64×64，脚本 `deploy/make-default-skin.ps1` 生成：深紫头发、紫色 XBed 队服、蓝灰牛仔裤、青色鞋底），由 skinview3d 渲染成 3D 站姿。
+- 海报布局：皮肤区 770px 高、脚下椭圆光晕 + 紫色外发光，昵称/段位/数据卡顺延；canvas 预览改为按 9:16 等比缩放（原来 `width:100% + maxHeight` 会把预览压扁）。
+- 实测：Morzane123（官网有皮肤）三维模型与 GMIRS 导出同款视角；cjlzhitong（无皮肤）渲染默认形象；海报 canvas 1080×1920。
+
+### 6.3 部署路径修正（重要）
+
+pm2 进程 `xbed-api` 实际运行的是 **`/var/www/xbed/apps/api/dist/index.js`**（exec cwd `/var/www/xbed/apps/api`，Node 22.23.4），而不是 `/var/www/xbed/api/dist`。此前只更新后者会导致「部署了但接口 404」。现统一用 `deploy/hk-deploy-live.sh`：先备份 `apps/api/dist` → 解包新 dist → `pm2 restart xbed-api` → 校验 health、vhost、`assets/skinview3d-*.js`、`/api/skin/*`。
+
+另修：`apps/api` 的 `build` 脚本原本指向 `tsconfig.json`（`noEmit: true`）导致构建「成功但不出包」，已改为 `tsc -p tsconfig.build.json`。
+

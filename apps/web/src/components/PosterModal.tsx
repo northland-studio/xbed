@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Btn, Modal } from './ui';
-import { loadPlayerSkin } from '../lib/skin';
+import { loadPlayerSkinDataUrl } from '../lib/skin';
+import { renderSkinToImage } from '../lib/skin3d';
 
 export interface PosterData {
   nickname: string;
@@ -131,8 +132,19 @@ export function PosterModal({ open, onClose, data }: { open: boolean; onClose: (
     const canvas = canvasRef.current;
     if (!canvas) return;
     setLoading(true);
-    const skin = await loadPlayerSkin(data.gameId || data.username || null);
-    setHasSkin(Boolean(skin));
+    const skinDataUrl = await loadPlayerSkinDataUrl(data.gameId || data.username || null);
+    setHasSkin(Boolean(skinDataUrl));
+    // 三维渲染（skinview3d / three.js），与玄剑官网档案导出的皮肤图一致；无皮肤时用内置默认形象
+    const skin3d = await renderSkinToImage(skinDataUrl || '/default-skin.png', { width: 640, height: 800 });
+    let skin2d: HTMLImageElement | null = null;
+    if (!skin3d && skinDataUrl) {
+      skin2d = await new Promise<HTMLImageElement | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = skinDataUrl;
+      });
+    }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -195,24 +207,48 @@ export function PosterModal({ open, onClose, data }: { open: boolean; onClose: (
     const seasonText = data.seasonName || 'S1 赛季';
     ctx.fillText(seasonText, 64, 172);
 
-    // 头像/皮肤展示区
+    // 皮肤展示区
     const skinCenterX = W / 2;
-    const skinTop = 250;
-    const unit = 22; // 32 units 总高 = 704px
-    ctx.save();
-    ctx.shadowColor = 'rgba(139,92,246,0.65)';
-    ctx.shadowBlur = 60;
-    drawSkinFront(ctx, skin, skinCenterX, skinTop, unit);
-    ctx.restore();
-    if (!skin) {
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.font = '500 22px "Microsoft YaHei", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('未上传皮肤 · 默认形象', skinCenterX, skinTop + 32 * unit + 46);
-      ctx.textAlign = 'left';
+    const skinTop = 205;
+    const skinH = 770;
+    const skinW = Math.round(skinH * (640 / 800));
+    if (skin3d) {
+      // 脚下光晕，让模型有落地感
+      const floorY = skinTop + skinH - 26;
+      const floor = ctx.createRadialGradient(skinCenterX, floorY, 8, skinCenterX, floorY, 300);
+      floor.addColorStop(0, 'rgba(139,92,246,0.5)');
+      floor.addColorStop(0.55, 'rgba(34,211,238,0.16)');
+      floor.addColorStop(1, 'rgba(34,211,238,0)');
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(skinCenterX, floorY, 300, 74, 0, 0, Math.PI * 2);
+      ctx.fillStyle = floor;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(139,92,246,0.45)';
+      ctx.shadowBlur = 46;
+      ctx.drawImage(skin3d, skinCenterX - skinW / 2, skinTop, skinW, skinH);
+      ctx.restore();
+    } else {
+      // 三维渲染不可用时回退到平面拼图
+      const unit = 22;
+      ctx.save();
+      ctx.shadowColor = 'rgba(139,92,246,0.65)';
+      ctx.shadowBlur = 60;
+      drawSkinFront(ctx, skin2d, skinCenterX, skinTop + 40, unit);
+      ctx.restore();
+      if (!skin2d) {
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.font = '500 22px "Microsoft YaHei", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('皮肤加载中，请稍后重试', skinCenterX, skinTop + 40 + 32 * unit + 46);
+        ctx.textAlign = 'left';
+      }
     }
 
-    const nameY = skinTop + 32 * unit + 120;
+    const nameY = skinTop + skinH + 120;
 
     // 昵称
     ctx.textAlign = 'center';
@@ -348,17 +384,17 @@ export function PosterModal({ open, onClose, data }: { open: boolean; onClose: (
           width={W}
           height={H}
           style={{
-            width: '100%',
+            width: 'auto',
+            height: 'auto',
             maxWidth: 380,
             maxHeight: '62vh',
-            objectFit: 'contain',
             borderRadius: 12,
             border: '1px solid rgba(255,255,255,0.1)',
           }}
         />
         <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.9, minWidth: 220, maxWidth: 300 }}>
           <p>海报尺寸 1080×1920，可直接保存到手机发群或朋友圈。</p>
-          <p>皮肤来自玄剑官网个人资料；未上传皮肤时使用默认形象。</p>
+          <p>皮肤用 skinview3d 三维渲染，与玄剑官网档案导出的皮肤图一致；未上传皮肤时展示默认形象。</p>
           <p>{hasSkin ? '✓ 已加载个人皮肤' : '· 使用默认皮肤'}</p>
           <p>数据来源：赛季统计（{data.seasonName || '当前赛季'}）</p>
         </div>

@@ -133,6 +133,34 @@ Base: `https://xbed.xuanjian.top/api`（开发 `http://127.0.0.1:3939/api`）
 | DELETE | `/admin/files/:id` ★ | 删除证据（仅异常比赛/赛季清理；写审计） |
 | POST | `/admin/files/cleanup-replays` ★ | 清理已封存赛季的 .mcpr |
 | GET | `/admin/audit?action&page` | 审计日志（只读，无删除） |
+| POST | `/admin/matches/:id/credit-player` ★ | 补录参赛者：把本场未关联账号的玩家绑定到补报用户，并追溯补算积分与统计 |
+
+### POST `/admin/matches/:id/credit-player`（补录参赛者）
+
+用于「比赛结束后才注册 / 补报」的玩家：把 `match_players` 里 `user_id IS NULL` 的行绑定到账号，
+按正常的胜负规则追溯补算本赛季积分，并重算赛季/生涯统计与段位历史。
+
+请求体：
+
+```json
+{ "gameId": "cjlzhitong", "reason": "赛后才注册并补报，补录成绩" }
+```
+
+`gameId` 与 `userId` 二选一（都可省略时返回 400）。响应：
+
+```json
+{ "ok": true, "matchId": 30, "userId": 11, "gameId": "cjlzhitong", "nickname": "志统",
+  "linkedRows": 1, "resultVersion": 2, "pointsDelta": -10, "points": 50, "tier": "白银" }
+```
+
+规则：
+- 只能绑定 `user_id IS NULL` 的行；该行已绑定其他账号 → 409；
+- 比赛未结算（`pending`/`in_review`）时只绑定，不写积分（`pointsDelta` 为 `null`）；
+- 已结算（`approved`/`resolved`）时写 `point_transactions`，靠 `UNIQUE(season_id,user_id,match_id,reason)` 幂等，重复调用不会重复加分；
+- 赛季已封存（`sealed`）→ 409「赛季已封存，禁止补录成绩」；赛季已结算但未封存时要求存在 `active` 报名；
+- 会追加 `match_results` 新版本（`match_result_versions` 记录「补录参赛者」）并给玩家发站内通知；
+- 全程写审计 `match.credit_player`（含 before/after）。
+
 
 ## 服务器上报（HMAC）
 

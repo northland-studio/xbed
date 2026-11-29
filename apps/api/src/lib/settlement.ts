@@ -517,6 +517,217 @@ export function verifyUserSeasonConsistency(db: DB, seasonId: number, userId: nu
   return stats.points === clampPoints(season.initial_points + sum.total, season.min_points);
 }
 
+export interface CreditLatePlayerInput {
+  matchId: number;
+  /** 指定要补录的游戏 ID（缺省时用 userId 对应用户的 game_id） */
+  gameId?: string | null;
+  /** 指定用户；与 gameId 至少给一个 */
+  userId?: number | null;
+  reviewer: UserRow;
+  reason?: string | null;
+  ip?: string | null;
+}
+
+export interface CreditLatePlayerOutput {
+  matchId: number;
+  userId: number;
+  gameId: string;
+  nickname: string | null;
+  linkedRows: number;
+  resultVersion: number | null;
+  pointsDelta: number | null;
+  points: number | null;
+  tier: string | null;
+}
+
+/**
+ * 补录参赛者：把比赛里「未关联账号」的玩家行绑定到某个已报名用户，并把历史上漏算的成绩补回去。
+ *
+ * 适用场景：玩家打完后才注册 / 报名（补报），上报时 user_id 为空，导致该场成绩与积分没计入。
+ * 行为：
+ * 1) match_players.user_id 绑定（已绑定同一用户视为幂等；已绑定其他用户则拒绝）
+ * 2) 若已有正式赛果，重写 match_results.players_json 并追加一版 match_result_versions
+ * 3) 若比赛已结算（approved/resolved），补写该场积分流水（与正常结算同样的 reason，防重复）
+ * 4) 全量重算赛季/生涯统计与段位，写通知 + 审计
+ */
+export function creditLatePlayer(db: DB, input: CreditLatePlayerInput): CreditLatePlayerOutput {
+  const run = db.transaction((): CreditLatePlayerOutput => {
+    const match = db.prepare('SELECT * FROM matches WHERE id = ?').get(input.matchId) as MatchRow | undefined;
+    if (!match) throw errors.notFound('比赛不存在');
+
+    const wantedGameId = (input.gameId ?? '').trim();
+    if (!input.userId && !wantedGameId) throw errors.invalidRequest('请提供 userId 或 gameId');
+
+    let user: UserRow | undefined;
+    if (input.userId) {
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(input.userId) as UserRow | undefined;
+    } else {
+      user = db
+        .prepare(
+          `SELECT * FROM users WHERE lower(game_id) = lower(?) AND status = 'active' ORDER BY id ASC LIMIT 1`,
+        )
+        .get(wantedGameId) as UserRow | undefined;
+    }
+    if (!user) throw errors.notFound('找不到对应的注册账号，请确认该玩家已注册并绑定游戏ID');
+
+    const targetGameId = wantedGameId || user.game_id || '';
+    if (!targetGameId) throw errors.conflict('该账号未绑定游戏ID，无法匹配比赛数据');
+
+    const rows = db
+      .prepare('SELECT * FROM match_players WHERE match_id = ? AND lower(game_id) = lower(?)')
+      .all(match.id, targetGameId) as MatchPlayerRow[];
+    if (!rows.length) {
+      throw errors.notFound(`本场比赛中没有游戏ID为 ${targetGameId} 的玩家数据`);
+    }
+    const conflict = rows.find((row) => row.user_id !== null && row.user_id !== user!.id);
+    if (conflict) {
+      throw errors.conflict(
+        `游戏ID ${targetGameId} 在本场已关联其他账号（用户 ${conflict.user_id}），请先核实再补录`,
+      );
+    }
+
+    const season = match.season_id ? getSeason(db, match.season_id) : null;
+    const settled = match.state === 'approved' || match.state === 'resolved';
+    if (season && (settled || isSeasonSealed(season))) {
+      const registration = db
+        .prepare("SELECT id FROM registrations WHERE season_id = ? AND user_id = ? AND state = 'active'")
+        .get(season.id, user.id) as { id: number } | undefined;
+      if (!registration) {
+        throw errors.conflict(`该账号尚未报名 ${season.name}，请先完成报名（补报）再补录成绩`);
+      }
+      if (settled && isSeasonSealed(season)) {
+        throw errors.conflict('赛季已封存，禁止补录成绩');
+      }
+    }
+
+    // 1) 绑定账号
+    let linkedRows = 0;
+    const bind = db.prepare('UPDATE match_players SET user_id = ? WHERE id = ?');
+    for (const row of rows) {
+      if (row.user_id === user.id) continue;
+      bind.run(user.id, row.id);
+      linkedRows += 1;
+    }
+
+    // 2) 已有正式赛果时补写赛果快照（保留版本历史）
+    const existingResult =
+      (db.prepare('SELECT * FROM match_results WHERE match_id = ?').get(match.id) as MatchResultRow | undefined) ??
+      null;
+    let resultVersion: number | null = existingResult?.version ?? null;
+    let playerStat: FinalPlayerStat | undefined;
+    if (existingResult) {
+      const players = parseResultPlayers(existingResult);
+      let changed = false;
+      const updated = players.map((player) => {
+        if (player.userId !== null && player.userId !== undefined) {
+          if (player.userId === user!.id) playerStat = player;
+          return player;
+        }
+        if (player.gameId && player.gameId.toLowerCase() === targetGameId.toLowerCase()) {
+          changed = true;
+          const bound: FinalPlayerStat = { ...player, userId: user!.id };
+          playerStat = bound;
+          return bound;
+        }
+        return player;
+      });
+      if (changed) {
+        resultVersion = (existingResult.version ?? 0) + 1;
+        const afterJson = JSON.stringify(updated);
+        db.prepare(
+          `INSERT INTO match_result_versions (match_id, version, before_json, after_json, reason, changed_by)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(
+          match.id,
+          resultVersion,
+          existingResult.players_json,
+          afterJson,
+          `补录参赛者：${targetGameId} → 用户 ${user.id}`,
+          input.reviewer.id,
+        );
+        db.prepare('UPDATE match_results SET version = ?, players_json = ? WHERE id = ?').run(
+          resultVersion,
+          afterJson,
+          existingResult.id,
+        );
+      }
+    }
+
+    // 3) 补写积分流水（已结算的比赛才补）
+    let pointsDelta: number | null = null;
+    if (settled && season && playerStat) {
+      const isDraw = asBool(existingResult?.is_draw ?? match.is_draw);
+      pointsDelta = isDraw
+        ? season.draw_points
+        : playerStat.isWinner
+          ? season.win_points
+          : season.loss_points;
+      db.prepare(
+        `INSERT OR IGNORE INTO point_transactions
+           (season_id, user_id, match_id, delta, reason, balance_after, created_by, note)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)`,
+      ).run(
+        season.id,
+        user.id,
+        match.id,
+        pointsDelta,
+        isDraw ? 'match_draw' : playerStat.isWinner ? 'match_win' : 'match_loss',
+        input.reviewer.id,
+        input.reason || '补录参赛者（补报后追溯）',
+      );
+    }
+
+    // 4) 重算统计 / 段位
+    let points: number | null = null;
+    let tierName: string | null = null;
+    if (season) {
+      const stats = recomputePlayerSeasonStats(db, season.id, user.id);
+      recomputeLifetimeStats(db, user.id);
+      const rank = refreshRankHistory(db, user.id, season.id);
+      points = stats?.points ?? null;
+      tierName = rank.seasonTier?.name ?? null;
+      createNotification(db, {
+        userId: user.id,
+        type: 'match_result',
+        title: '成绩补录',
+        content: `${match.arena_display || match.arena || '比赛'}（${match.started_at || ''}）的成绩已补录到 ${season.name}${pointsDelta === null ? '' : `，本场积分 ${pointsDelta > 0 ? '+' : ''}${pointsDelta}`}。`,
+        link: `/matches/${match.id}`,
+      });
+    }
+
+    writeAudit(db, {
+      actorUserId: input.reviewer.id,
+      actorXuanjianId: input.reviewer.xuanjian_user_id,
+      action: 'match.credit_player',
+      targetType: 'match',
+      targetId: match.id,
+      before: { state: match.state, gameId: targetGameId, userId: rows[0]?.user_id ?? null },
+      after: {
+        userId: user.id,
+        linkedRows,
+        resultVersion,
+        pointsDelta,
+        seasonId: season?.id ?? null,
+      },
+      reason: input.reason || '补录参赛者',
+      ip: input.ip ?? null,
+    });
+
+    return {
+      matchId: match.id,
+      userId: user.id,
+      gameId: targetGameId,
+      nickname: user.nickname ?? null,
+      linkedRows,
+      resultVersion,
+      pointsDelta,
+      points,
+      tier: tierName,
+    };
+  });
+  return run();
+}
+
 export function parseResultPlayers(result: MatchResultRow | null): FinalPlayerStat[] {
   if (!result) return [];
   return parseJson<Array<Partial<FinalPlayerStat>>>(result.players_json, []).map((item) =>

@@ -19,7 +19,7 @@ import {
   parseJson,
 } from '../../lib/serialize.js';
 import { getSeason } from '../../lib/season.js';
-import { reviewMatch, type ReviewAction } from '../../lib/settlement.js';
+import { creditLatePlayer, reviewMatch, type ReviewAction } from '../../lib/settlement.js';
 import { pipeEvidenceFile } from '../../lib/storage.js';
 
 const correctedPlayerSchema = z
@@ -358,6 +358,30 @@ export function createMatchesAdminRouter(ctx: AppContext): Router {
       seasonId: updated.season_id,
       state: updated.state,
     });
+  });
+
+  // 补录参赛者：把本场未关联账号的玩家绑定到补报用户，并追溯补算成绩与积分
+  router.post('/matches/:id/credit-player', (req, res) => {
+    const matchId = parseId(req.params.id, '比赛 ID');
+    const body = z
+      .object({
+        gameId: z.string().trim().min(1).max(32).optional(),
+        userId: z.number().int().positive().optional(),
+        reason: z.string().max(500).optional(),
+      })
+      .parse(req.body ?? {});
+    if (!body.gameId && !body.userId) {
+      throw errors.invalidRequest('请提供 gameId 或 userId');
+    }
+    const output = creditLatePlayer(db, {
+      matchId,
+      gameId: body.gameId ?? null,
+      userId: body.userId ?? null,
+      reviewer: req.auth!.user,
+      reason: body.reason ?? null,
+      ip: req.ip ?? null,
+    });
+    res.status(200).json({ ok: true, ...output });
   });
 
   router.post('/matches/:id/review', (req, res) => {

@@ -175,8 +175,31 @@ export function AdminMatchReviewPage() {
     },
   ];
 
+  const creditPlayer = async (p: MatchPlayer) => {
+    const reason = window.prompt(
+      `把游戏ID「${p.gameId}」在本场的成绩补录到其账号？\n用于「比赛结束后才注册/补报」的情况，会追补积分并重算统计。\n备注（可留空）：`,
+      '赛后才注册/补报，补录成绩',
+    );
+    if (reason === null) return;
+    const ok = await act(
+      () => post(`/admin/matches/${matchId}/credit-player`, { gameId: p.gameId, reason }),
+      { success: '已补录该玩家成绩', invalidate: [['admin', 'match', matchId], ['admin', 'matches']] },
+    );
+    if (ok) void refetch();
+  };
+
   const playerColumns: Column<MatchPlayer>[] = [
     { key: 'gameId', title: '玩家', render: (p) => <span style={{ color: 'var(--text)' }}>{p.gameId}</span> },
+    {
+      key: 'account',
+      title: '账号',
+      render: (p) =>
+        p.userId ? (
+          <span className="dim">{p.nickname || `用户 ${p.userId}`}</span>
+        ) : (
+          <Badge kind="yellow">未关联</Badge>
+        ),
+    },
     { key: 'team', title: '队伍', render: (p) => p.team || '—' },
     { key: 'win', title: '结果', render: (p) => (p.isWinner ? <Badge kind="green">胜</Badge> : <Badge kind="gray">负</Badge>) },
     { key: 'kills', title: '击杀', align: 'right', render: (p) => <span className="num">{p.kills ?? 0}</span> },
@@ -184,6 +207,18 @@ export function AdminMatchReviewPage() {
     { key: 'deaths', title: '死亡', align: 'right', render: (p) => <span className="num">{p.deaths ?? 0}</span> },
     { key: 'beds', title: '摧毁床', align: 'right', render: (p) => <span className="num">{p.bedsBroken ?? 0}</span> },
     { key: 'placement', title: '排名', align: 'right', render: (p) => <span className="num">{p.placement ?? '—'}</span>, mobile: false },
+    {
+      key: 'ops',
+      title: '操作',
+      align: 'right',
+      mobile: false,
+      render: (p) =>
+        p.userId ? null : (
+          <Btn variant="outline" size="sm" onClick={() => void creditPlayer(p)}>
+            补录
+          </Btn>
+        ),
+    },
   ];
 
   if (isLoading) return <Loading text="正在加载审核数据…" />;
