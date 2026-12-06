@@ -299,9 +299,12 @@ X-XBed-Signature: <hex>                # HMAC-SHA256
 
 ### GET `/api/client/me`
 ```json
-{ "ok": true, "user": { "id": 1, "username": "morzane", "nickname": "蓦然", "gameId": "Morzane123" },
-  "device": { "deviceId": "...", "deviceName": "我的电脑", "platform": "windows" },
-  "limits": { "accessMinutes": 30, "refreshDays": 30 } }
+{ "ok": true, "user": { "id": 1, "username": "morzane", "nickname": "蓦然", "gameId": "Morzane123", "level": 2 },
+  "device": { "deviceId": "...", "name": "我的电脑", "platform": "windows", "clientVersion": "1.0.0",
+              "minecraftVersion": "1.8.9", "replaymodVersion": "2.6.13",
+              "createdAt": "...", "lastSeenAt": "..." },
+  "limits": { "accessExpiresAt": "...", "evidenceDeadlineMinutes": 60,
+              "uploadMaxLogBytes": 20971520, "uploadMaxReplayBytes": 314572800 } }
 ```
 
 ### GET `/api/client/matches/events?cursor=0&limit=100`

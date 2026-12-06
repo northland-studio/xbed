@@ -73,10 +73,10 @@ RCON:     xbedsync ping → 请求 https://xbed.xuanjian.top/api/ingest/ping
 
 | 仓库 | 内容 | CI |
 |---|---|---|
-| [xbed](https://github.com/northland-studio/xbed) | 网站 monorepo（API/Web/deploy/docs） | ✅ 通过（类型检查 + 75 测试 + 构建） |
-| [xbed-plugin](https://github.com/northland-studio/xbed-plugin) | XBedSync Paper 插件 | ✅ 通过（Gradle 构建 1.0.1 jar） |
+| [xbed](https://github.com/northland-studio/xbed) | 网站 monorepo（API/Web/deploy/docs） | ✅ 通过（类型检查 + 102 测试 + 构建） |
+| [xbed-plugin](https://github.com/northland-studio/xbed-plugin) | XBedSync Paper 插件 | ✅ 通过（Gradle 构建 1.1.0 jar） |
 
-后端测试：**9 个文件 / 75 项全绿**，覆盖 OAuth state、权限矩阵、上报安全（签名/时间戳/nonce/幂等）、审核结算与重复结算防护、排行榜排序、上传限制、申诉期限、审计只读等。
+后端测试：**14 个文件 / 102 项全绿**，覆盖 OAuth state、权限矩阵、上报安全（签名/时间戳/nonce/幂等）、审核结算与重复结算防护、排行榜排序、上传限制、申诉期限、审计只读、补录参赛者、客户端设备授权与生命周期事件等。
 
 ## 4. 尚待完成
 
@@ -126,4 +126,33 @@ RCON:     xbedsync ping → 请求 https://xbed.xuanjian.top/api/ingest/ping
 pm2 进程 `xbed-api` 实际运行的是 **`/var/www/xbed/apps/api/dist/index.js`**（exec cwd `/var/www/xbed/apps/api`，Node 22.23.4），而不是 `/var/www/xbed/api/dist`。此前只更新后者会导致「部署了但接口 404」。现统一用 `deploy/hk-deploy-live.sh`：先备份 `apps/api/dist` → 解包新 dist → `pm2 restart xbed-api` → 校验 health、vhost、`assets/skinview3d-*.js`、`/api/skin/*`。
 
 另修：`apps/api` 的 `build` 脚本原本指向 `tsconfig.json`（`noEmit: true`）导致构建「成功但不出包」，已改为 `tsc -p tsconfig.build.json`。
+
+## 7. 客户端 Mod 通道（2026-12-06）
+
+### 7.1 服务端已上线能力
+
+- 设备授权：公共客户端 + PKCE(S256) 走玄剑 OAuth；`/api/client/auth/{start,callback,poll,refresh,logout}`；服务端只存令牌 SHA-256 哈希，access 默认 30 分钟、refresh 30 天并轮换，重放触发整族撤销；设备令牌固定 `level=0`。
+- 生命周期事件：`match_lifecycle_events` + `POST /api/ingest/events`（HMAC 同签名），五类事件按 `(server_key, event_id)` 幂等；`/ingest/match` 遇到占位比赛时改为补齐赛果（`finalized: true`）。
+- 客户端拉取：`GET /api/client/matches/events?cursor=` 按 `seq` 游标增量返回本人相关事件，`cursor=0` 附带进行中比赛快照。
+- 证据通道：`/api/client/matches/:id/evidence/{log,replay}` 复用现有证据表，写 `source='client'` 与设备/版本/录制区间/日志完整性元数据；新增证据提交意向与宽限期（`evidence_grace_minutes=30`）。
+- 设备管理：`GET/DELETE /api/me/devices` 与前端 `/me/devices` 页面，撤销即时生效。
+- 审核台：证据列表展示来源、设备、录制时间、完整性，以及「录制异常」「宽限期提交」标记，并提示「上传成功 ≠ 审核通过」。
+
+### 7.2 生产实测（2026-12-06）
+
+| 项 | 结果 |
+|---|---|
+| API 部署 | `/api/health` → `{"ok":true,"db":"ok"}`；新表 `client_devices`/`client_refresh_tokens`/`client_access_tokens`/`client_auth_requests`/`match_lifecycle_events`/`evidence_intents` 均已建 |
+| `/api/client/auth/start` | 200（返回 `state` 与 `authorizeUrl`） |
+| `/api/ingest/events`（HMAC） | 200 `{"ok":true,"accepted":1,"duplicates":0,"matches":[{"matchId":35,"state":"live"}]}`，占位比赛 `state=live`、`season_id=1` |
+| 设备令牌拉取事件 | `GET /api/client/me` 200；`GET /api/client/matches/events?cursor=0` 返回 `snapshot:true` 与本人事件 |
+| 清理 | 冒烟数据（比赛、事件、临时设备与令牌）已全部删除，`matches` 总数回到 27 |
+| 前端 | `/me/devices` 200，入口页 `assets/index-DsUUoTk9.js` 200 |
+| 插件 | 189 服 `XBedSync 1.1.0` 启动：`生命周期事件上报已启动：每 5 秒 flush 一次，单批上限 20 条`，`lifecycle=on`，队列目录 `plugins/XBedSync/queue/events/{,failed}` 已建 |
+
+### 7.3 待办
+
+- 真实对局验证：需打一局真实起床战争，确认 `match.started → participant.* → match.finished` 全链路落库并被客户端拉到。
+- 客户端 Mod 本身（Fabric 1.8.9）尚未开始，协议见 `docs/CLIENT-PROTOCOL.md`。
+- `.mcpr` 300MB 经 Cloudflare 上传的实际限制待压测（CF 免费版请求体上限 100MB，必要时把上传走灰云子域）。
 
