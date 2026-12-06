@@ -21,16 +21,20 @@ import {
   type Column,
 } from '../../components/ui';
 import {
+  EVIDENCE_SOURCE,
+  EVIDENCE_SOURCE_BADGE,
   EVIDENCE_STATE,
   EVIDENCE_STATE_BADGE,
   EVENT_TYPE,
   EVENT_TYPE_ICON,
+  LOG_INTEGRITY,
+  LOG_INTEGRITY_BADGE,
   MATCH_STATE,
   MATCH_STATE_BADGE,
   label,
   badge,
 } from '../../lib/labels';
-import { fmtBytes, fmtDateTime, fmtNum, fmtTime, matchDuration } from '../../lib/format';
+import { fmtBytes, fmtDateTime, fmtNum, fmtTime, fmtTimeRange, matchDuration } from '../../lib/format';
 import type { AdminMatchDetail, MatchEvidence, MatchEvent, MatchPlayer } from '../../types';
 
 const ACTIONS = [
@@ -65,6 +69,8 @@ export function AdminMatchReviewPage() {
   const players = data?.players ?? [];
   const evidence = data?.evidence ?? [];
   const warnings = data?.warnings ?? [];
+  /** 客户端自动提交的证据只代表上传成功，不等于审核通过 */
+  const hasClientEvidence = evidence.some((e) => e.source === 'client');
 
   const openAction = (preset?: string) => {
     if (preset) setAction(preset);
@@ -144,6 +150,54 @@ export function AdminMatchReviewPage() {
       title: '类型',
       render: (e) => (e.kind === 'latest_log' ? <Badge kind="cyan">latest.log</Badge> : <Badge kind="purple">.mcpr</Badge>),
     },
+    {
+      key: 'source',
+      title: '来源',
+      mobile: false,
+      render: (e) =>
+        e.source ? (
+          <Badge kind={badge(EVIDENCE_SOURCE_BADGE, e.source)}>{label(EVIDENCE_SOURCE, e.source)}</Badge>
+        ) : (
+          <span className="dim">—</span>
+        ),
+    },
+    {
+      key: 'device',
+      title: '设备',
+      mobile: false,
+      render: (e) => {
+        const d = e.device;
+        if (!d?.deviceName) return <span className="dim">—</span>;
+        const tip = [
+          `客户端 ${d.clientVersion || '—'}`,
+          `MC ${d.minecraftVersion || '—'}`,
+          `ReplayMod ${d.replaymodVersion || '—'}`,
+        ].join(' · ');
+        return (
+          <span className="truncate" style={{ display: 'inline-block', maxWidth: 160 }} title={tip}>
+            {d.deviceName}
+          </span>
+        );
+      },
+    },
+    {
+      key: 'captured',
+      title: '录制时间',
+      mobile: false,
+      render: (e) => <span className="num" style={{ fontSize: 12 }}>{fmtTimeRange(e.capturedStartedAt, e.capturedEndedAt)}</span>,
+    },
+    {
+      key: 'integrity',
+      title: '完整性',
+      mobile: false,
+      render: (e) => {
+        if (e.kind !== 'latest_log') return <span className="dim">—</span>;
+        if (!e.logIntegrity) return <span className="dim">—</span>;
+        return (
+          <Badge kind={badge(LOG_INTEGRITY_BADGE, e.logIntegrity)}>{label(LOG_INTEGRITY, e.logIntegrity)}</Badge>
+        );
+      },
+    },
     { key: 'name', title: '文件名', render: (e) => <span className="mono" style={{ fontSize: 12 }}>{e.originalName || '—'}</span>, mobile: false },
     { key: 'size', title: '大小', align: 'right', render: (e) => <span className="num">{fmtBytes(e.sizeBytes)}</span> },
     {
@@ -153,6 +207,8 @@ export function AdminMatchReviewPage() {
         <div className="row" style={{ gap: 6 }}>
           <Badge kind={badge(EVIDENCE_STATE_BADGE, e.state)}>{label(EVIDENCE_STATE, e.state ?? 'submitted')}</Badge>
           {e.isLate ? <Badge kind="yellow">逾期</Badge> : null}
+          {e.recordingAbnormal ? <Badge kind="red">录制异常</Badge> : null}
+          {e.graceUsed ? <Badge kind="yellow">宽限期提交</Badge> : null}
         </div>
       ),
     },
@@ -288,6 +344,14 @@ export function AdminMatchReviewPage() {
       ) : (
         <Alert kind="ok">证据材料齐全：{evidence.length} 份文件已上传。</Alert>
       )}
+
+      {hasClientEvidence ? (
+        <div className="mt-12">
+          <Alert kind="info">
+            本场含客户端自动提交证据，上传成功不等于审核通过。请结合录制时间、日志完整性与服务器上报数据核对后再裁定。
+          </Alert>
+        </div>
+      ) : null}
 
       <div className="grid grid-4 mt-16 mb-16">
         <div className="stat-card">

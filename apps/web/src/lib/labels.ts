@@ -59,6 +59,32 @@ export const EVIDENCE_STATE_BADGE: Record<string, BadgeKind> = {
   verified: 'cyan',
 };
 
+/** 证据来源 */
+export const EVIDENCE_SOURCE: Record<string, string> = {
+  client: '客户端',
+  web: '网页上传',
+};
+
+export const EVIDENCE_SOURCE_BADGE: Record<string, BadgeKind> = {
+  client: 'cyan',
+  web: 'gray',
+};
+
+/** latest.log 完整性 */
+export const LOG_INTEGRITY: Record<string, string> = {
+  ok: '正常',
+  truncated: '日志截断',
+  missing_headers: '缺少头部',
+  unknown: '未知',
+};
+
+export const LOG_INTEGRITY_BADGE: Record<string, BadgeKind> = {
+  ok: 'green',
+  truncated: 'yellow',
+  missing_headers: 'yellow',
+  unknown: 'gray',
+};
+
 export const APPEAL_STATE: Record<string, string> = {
   open: '待受理',
   processing: '处理中',

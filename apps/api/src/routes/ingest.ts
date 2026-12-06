@@ -1,33 +1,22 @@
 import express, { Router } from 'express';
 import { z } from 'zod';
 import type { AppContext } from '../app.js';
-import type { MatchRow, SeasonRow, ServerRow, UserRow } from '../db/models.js';
+import type { MatchRow, ServerRow, UserRow } from '../db/models.js';
 import { writeAudit } from '../lib/audit.js';
 import { decryptString, hmacSha256Hex, sha256Hex, timingSafeEqualHex } from '../lib/crypto.js';
 import { errors } from '../lib/errors.js';
+import {
+  applyLifecycleEvents,
+  ingestEventsSchema,
+  type IngestEventsPayload,
+} from '../lib/lifecycle.js';
+import { matchSeasonByStartAt } from '../lib/season.js';
 import { nowIso } from '../lib/time.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 
-const MAX_CLOCK_SKEW_SECONDS = 300;
+export { matchSeasonByStartAt };
 
-/**
- * 按 match.startedAt 自动匹配赛季：state='running' 且 startedAt ∈ [start_at, end_at]
- * （start_at/end_at 为空视为不限）。匹配不到则 season_id=NULL 并标记 abnormal(no_season)。
- */
-export function matchSeasonByStartAt(db: AppContext['db'], startedAt: string | null | undefined): SeasonRow | null {
-  if (!startedAt) return null;
-  const startTime = Date.parse(startedAt);
-  if (!Number.isFinite(startTime)) return null;
-  const running = db
-    .prepare("SELECT * FROM seasons WHERE state = 'running' ORDER BY COALESCE(start_at, created_at) DESC, id DESC")
-    .all() as SeasonRow[];
-  for (const season of running) {
-    if (season.start_at && Date.parse(season.start_at) > startTime) continue;
-    if (season.end_at && Date.parse(season.end_at) < startTime) continue;
-    return season;
-  }
-  return null;
-}
+const MAX_CLOCK_SKEW_SECONDS = 300;
 
 const playerSchema = z
   .object({
@@ -255,14 +244,18 @@ export function createIngestRouter(ctx: AppContext): Router {
     }
 
     const payload = parsed.data;
-    const duplicate = db
+    const existing = db
       .prepare('SELECT * FROM matches WHERE server_id = ? AND external_match_id = ?')
       .get(verified.server.server_key, payload.matchId) as MatchRow | undefined;
-    if (duplicate) {
+
+    // 已存在且已提交过正式赛果 → 幂等 duplicate。
+    // 仅存在占位行（生命周期事件建的 live / 事件标 abnormal 但未提交赛果）→ 补齐为正式赛果。
+    const placeholder = Boolean(existing) && existing?.submitted_at == null;
+    if (existing && !placeholder) {
       recordSubmission(
         verified.server.server_key,
         payload.matchId,
-        duplicate.id,
+        existing.id,
         verified.payloadHash,
         'duplicate',
         null,
@@ -270,8 +263,8 @@ export function createIngestRouter(ctx: AppContext): Router {
       );
       res.status(200).json({
         ok: true,
-        matchId: duplicate.id,
-        state: duplicate.state,
+        matchId: existing.id,
+        state: existing.state,
         duplicate: true,
       });
       return;
@@ -288,30 +281,62 @@ export function createIngestRouter(ctx: AppContext): Router {
 
     const run = db.transaction((): number => {
       const now = nowIso();
-      const matchInfo = db
-        .prepare(
-          `INSERT INTO matches
-             (season_id, external_match_id, server_id, arena, arena_display, mode, state,
-              started_at, ended_at, end_reason, winner_team, is_draw, abnormal_reason, submitted_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          matchSeason?.id ?? null,
-          payload.matchId,
-          verified.server.server_key,
+      const startedAt = payload.startedAt ?? existing?.started_at ?? now;
+      let matchId: number;
+
+      if (existing) {
+        // 补齐占位行：以正式赛果覆盖生命周期事件留下的估计值
+        matchId = existing.id;
+        db.prepare(
+          `UPDATE matches SET
+             season_id = ?, arena = COALESCE(?, arena), arena_display = COALESCE(?, arena_display),
+             mode = COALESCE(?, mode), state = ?, started_at = ?, ended_at = ?, end_reason = ?,
+             winner_team = ?, is_draw = ?, abnormal_reason = ?, submitted_at = ?
+           WHERE id = ?`,
+        ).run(
+          matchSeason?.id ?? existing.season_id,
           payload.arena ?? null,
           payload.arenaDisplay ?? null,
           payload.mode ?? null,
           matchState,
-          payload.startedAt ?? null,
+          startedAt,
           payload.endedAt ?? null,
           payload.endReason ?? null,
           payload.winnerTeam ?? null,
           payload.isDraw ? 1 : 0,
           abnormalReason,
           now,
+          matchId,
         );
-      const matchId = Number(matchInfo.lastInsertRowid);
+        // 占位阶段的玩家行没有统计值，整表重建
+        db.prepare('DELETE FROM match_players WHERE match_id = ?').run(matchId);
+        db.prepare('DELETE FROM match_events WHERE match_id = ?').run(matchId);
+      } else {
+        const matchInfo = db
+          .prepare(
+            `INSERT INTO matches
+               (season_id, external_match_id, server_id, arena, arena_display, mode, state,
+                started_at, ended_at, end_reason, winner_team, is_draw, abnormal_reason, submitted_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            matchSeason?.id ?? null,
+            payload.matchId,
+            verified.server.server_key,
+            payload.arena ?? null,
+            payload.arenaDisplay ?? null,
+            payload.mode ?? null,
+            matchState,
+            payload.startedAt ?? null,
+            payload.endedAt ?? null,
+            payload.endReason ?? null,
+            payload.winnerTeam ?? null,
+            payload.isDraw ? 1 : 0,
+            abnormalReason,
+            now,
+          );
+        matchId = Number(matchInfo.lastInsertRowid);
+      }
 
       db.prepare(
         `INSERT INTO match_raw_data (match_id, payload, payload_hash, schema_version)
@@ -430,6 +455,7 @@ export function createIngestRouter(ctx: AppContext): Router {
       matchId,
       state: matchState,
       duplicate: false,
+      finalized: Boolean(existing),
       seasonId: matchSeason?.id ?? null,
       linkedPlayers: (
         db.prepare('SELECT COUNT(*) AS c FROM match_players WHERE match_id = ? AND user_id IS NOT NULL').get(
@@ -437,6 +463,53 @@ export function createIngestRouter(ctx: AppContext): Router {
         ) as { c: number }
       ).c,
     });
+  });
+
+  /**
+   * 生命周期事件上报（XBedSync）：match.started / participant.joined / participant.left /
+   * match.finished / match.abnormal。幂等键 = server_key + eventId。
+   */
+  router.post('/events', (req, res) => {
+    const verified = verifyRequest(req);
+
+    let rawPayload: unknown;
+    try {
+      const text = verified.body.toString('utf8');
+      rawPayload = text ? JSON.parse(text) : null;
+    } catch {
+      recordSubmission(
+        verified.server.server_key,
+        null,
+        null,
+        verified.payloadHash,
+        'rejected',
+        'invalid_json',
+        verified.ip,
+      );
+      throw errors.invalidPayload('请求体不是合法 JSON');
+    }
+
+    const parsed = ingestEventsSchema.safeParse(rawPayload);
+    if (!parsed.success) {
+      const details = parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      }));
+      recordSubmission(
+        verified.server.server_key,
+        null,
+        null,
+        verified.payloadHash,
+        'rejected',
+        'invalid_payload',
+        verified.ip,
+      );
+      throw errors.invalidPayload('事件数据校验失败', details);
+    }
+
+    const payload: IngestEventsPayload = parsed.data;
+    const result = applyLifecycleEvents(ctx, verified.server, payload, verified.ip);
+    res.status(200).json({ ok: true, ...result });
   });
 
   return router;

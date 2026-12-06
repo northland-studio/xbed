@@ -17,6 +17,7 @@ import {
 } from '../lib/session.js';
 import type { UserRow } from '../db/models.js';
 import { resolveOAuthUser, saveOAuthAccount, type XuanjianUser } from '../lib/oauth.js';
+import { upsertOAuthUser } from '../lib/users.js';
 
 function sanitizeRedirect(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) return '/';
@@ -79,65 +80,8 @@ export function createAuthRouter(ctx: AppContext): Router {
       if (!resolved.valid || !resolved.user.id) {
         throw errors.unauthorized('玄剑 Token 校验失败');
       }
-      const xuanjianUser = resolved.user as Partial<XuanjianUser>;
-      if (xuanjianUser.is_member !== true) {
-        throw errors.forbidden('仅限玄剑公会成员登录 XBed');
-      }
-      if (xuanjianUser.level === -1) {
-        throw errors.forbidden('托管系统账号（level=-1）不允许进入 XBed 用户体系');
-      }
-      const level = typeof xuanjianUser.level === 'number' ? xuanjianUser.level : 0;
-      if (!Number.isFinite(level) || level < -1) {
-        throw errors.forbidden('玄剑等级数据异常');
-      }
-
-      const existing = db
-        .prepare('SELECT * FROM users WHERE xuanjian_user_id = ?')
-        .get(xuanjianUser.id) as UserRow | undefined;
-      if (existing?.status === 'disabled') {
-        throw errors.forbidden('账号已被禁用，请联系管理员');
-      }
-
-      const nickname = xuanjianUser.nickname ?? xuanjianUser.username ?? xuanjianUser.id;
-      const username = xuanjianUser.username ?? nickname;
+      const { userId, level } = upsertOAuthUser(db, resolved.user as Partial<XuanjianUser>);
       const now = nowIso();
-      let userId: number;
-      if (existing) {
-        db.prepare(
-          `UPDATE users SET username = ?, nickname = ?, avatar = ?, level = ?, title = ?,
-             contribution = ?, is_member = 1, game_id = COALESCE(?, game_id), updated_at = ?
-           WHERE id = ?`,
-        ).run(
-          username,
-          nickname,
-          xuanjianUser.avatar ?? null,
-          level,
-          xuanjianUser.title ?? null,
-          xuanjianUser.contribution ?? 0,
-          xuanjianUser.game_id ?? null,
-          now,
-          existing.id,
-        );
-        userId = existing.id;
-      } else {
-        const info = db
-          .prepare(
-            `INSERT INTO users
-               (xuanjian_user_id, username, nickname, avatar, level, title, contribution, is_member, game_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-          )
-          .run(
-            xuanjianUser.id,
-            username,
-            nickname,
-            xuanjianUser.avatar ?? null,
-            level,
-            xuanjianUser.title ?? null,
-            xuanjianUser.contribution ?? 0,
-            xuanjianUser.game_id ?? null,
-          );
-        userId = Number(info.lastInsertRowid);
-      }
 
       saveOAuthAccount(db, userId, tokens, config, { lastLoginAt: now });
       const session = createSession(db, {

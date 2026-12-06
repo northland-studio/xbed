@@ -1,7 +1,0 @@
-fix(player): 玩家比赛历史读取 player 字段；历史段位对负积分按 0 兜底
-
-- /players/:id 的「比赛历史」表原本按 players 数组查找本人，接口实际返回
-  player 单对象，导致结果/击杀/死亡/时间全显示「—」，现兼容两种结构
-- getLifetimeTier 对负的生涯积分按 0 兜底，避免出现「永久历史段位：未定级」
-- 新增 tests/tiers.test.ts（赛季/历史段位换算）
-- 部署脚本拆分：deploy/hk-deploy-api.sh、deploy/hk-deploy-web.sh、deploy/hk-check-release.sh

@@ -16,6 +16,7 @@ import { createAppealsRouter } from './routes/appeals.js';
 import { createTeamsRouter, createMeTeamsRouter } from './routes/teams.js';
 import { createAdminRouter } from './routes/admin/index.js';
 import { createIngestRouter } from './routes/ingest.js';
+import { createClientRouter } from './routes/client.js';
 
 export interface AppContext {
   db: DB;
@@ -74,6 +75,8 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   app.use('/api/auth', createAuthRouter(ctx));
+  // 客户端（Mod）设备授权与证据上传：Bearer 设备令牌，不读 Cookie 会话
+  app.use('/api/client', createClientRouter(ctx));
   app.use('/api/admin', createAdminRouter(ctx));
   app.use('/api/me/teams', createMeTeamsRouter(ctx));
   app.use('/api/teams', createTeamsRouter(ctx));

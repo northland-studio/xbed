@@ -101,6 +101,9 @@ function MeInner() {
         desc="玄剑资料由官网管理，XBed 内不可修改（游戏 ID 在未报名赛季时允许修正）。邮箱需单独验证后方可报名参赛。"
         actions={
           <>
+            <Link to="/me/devices" className="btn btn-outline btn-sm">
+              授权设备
+            </Link>
             <Link to="/me/notifications" className="btn btn-outline btn-sm">
               通知中心
             </Link>
@@ -322,6 +325,9 @@ function MeInner() {
               <div className="stack-sm">
                 <Link to="/me/notifications" className="btn btn-ghost btn-block" style={{ justifyContent: 'space-between' }}>
                   通知中心 <span className="dim">未读 / 全部</span>
+                </Link>
+                <Link to="/me/devices" className="btn btn-ghost btn-block" style={{ justifyContent: 'space-between' }}>
+                  授权设备 <span className="dim">客户端登录管理</span>
                 </Link>
                 <Link to="/me/teams" className="btn btn-ghost btn-block" style={{ justifyContent: 'space-between' }}>
                   我的战队 <span className="dim">创建 / 邀请 / 成员</span>

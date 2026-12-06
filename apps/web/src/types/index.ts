@@ -206,11 +206,27 @@ export type MatchState =
 
 export type EvidenceState = 'missing' | 'submitted' | 'late' | 'invalid' | 'verified';
 
+/** 证据来源：客户端自动提交 / 网页手动上传 */
+export type EvidenceSource = 'client' | 'web';
+
+/** latest.log 头部完整性检测结果 */
+export type LogIntegrity = 'ok' | 'truncated' | 'missing_headers' | 'unknown';
+
+/** 证据附带的客户端设备元数据（source=web 时为 null） */
+export interface EvidenceDevice {
+  deviceId: string;
+  deviceName?: string | null;
+  clientVersion?: string | null;
+  minecraftVersion?: string | null;
+  replaymodVersion?: string | null;
+}
+
 export interface MatchEvidence {
   id: number;
   matchId?: number;
   userId?: number | null;
   nickname?: string | null;
+  username?: string | null;
   gameId?: string | null;
   kind: 'latest_log' | 'replay';
   originalName?: string | null;
@@ -222,6 +238,36 @@ export interface MatchEvidence {
   verified?: boolean;
   note?: string | null;
   state?: EvidenceState;
+  /** 上传来源，字段缺失时视为未知 */
+  source?: EvidenceSource | null;
+  /** 客户端设备信息，网页上传或无设备信息时为 null */
+  device?: EvidenceDevice | null;
+  /** ReplayMod 录制开始时间 */
+  capturedStartedAt?: string | null;
+  /** ReplayMod 录制结束时间 */
+  capturedEndedAt?: string | null;
+  /** latest.log 完整性检测结果 */
+  logIntegrity?: LogIntegrity | null;
+  /** ReplayMod 标记的录制异常（画面中断 / 分段缺失等） */
+  recordingAbnormal?: boolean | null;
+  /** 是否使用了 ReplayMod 切片宽限期提交 */
+  graceUsed?: boolean | null;
+}
+
+/** XBed Client Mod 授权设备 */
+export interface Device {
+  deviceId: string;
+  deviceName?: string | null;
+  /** windows / darwin / linux */
+  platform?: string | null;
+  clientVersion?: string | null;
+  minecraftVersion?: string | null;
+  replaymodVersion?: string | null;
+  createdAt?: string | null;
+  lastSeenAt?: string | null;
+  lastIp?: string | null;
+  status?: 'active' | 'revoked';
+  revokedAt?: string | null;
 }
 
 export interface EvidenceStatus {

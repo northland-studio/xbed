@@ -33,6 +33,19 @@ export function fmtTime(value: DateLike): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 录制时间区间：同一天只显示时分秒，跨天带日期 */
+export function fmtTimeRange(start?: string | null, end?: string | null): string {
+  const s = toDate(start);
+  const e = toDate(end);
+  if (!s && !e) return '—';
+  const clock = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  if (!s) return `— ~ ${clock(e as Date)}`;
+  if (!e) return `${clock(s)} ~ —`;
+  const sameDay =
+    s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth() && s.getDate() === e.getDate();
+  return sameDay ? `${clock(s)} ~ ${clock(e)}` : `${fmtDateTime(s)} ~ ${fmtDateTime(e)}`;
+}
+
 export function fmtMonthDay(value: DateLike): { day: string; month: string } {
   const d = toDate(value);
   if (!d) return { day: '--', month: '--' };

@@ -167,6 +167,23 @@ export function createMatchesAdminRouter(ctx: AppContext): Router {
             | { nickname: string; username: string; game_id: string | null }
             | undefined)
         : undefined;
+      const device = row.device_id
+        ? (db
+            .prepare(
+              `SELECT device_name, platform, client_version, minecraft_version, replaymod_version, revoked_at
+               FROM client_devices WHERE device_id = ?`,
+            )
+            .get(row.device_id) as
+            | {
+                device_name: string;
+                platform: string | null;
+                client_version: string | null;
+                minecraft_version: string | null;
+                replaymod_version: string | null;
+                revoked_at: string | null;
+              }
+            | undefined)
+        : undefined;
       return {
         id: row.id,
         userId: row.user_id,
@@ -180,6 +197,27 @@ export function createMatchesAdminRouter(ctx: AppContext): Router {
         uploadedAt: row.uploaded_at,
         isLate: row.is_late === 1,
         state: row.is_late === 1 ? 'late' : 'submitted',
+        // 客户端自动提交的元数据：网页上传时这些字段为空
+        source: row.source ?? 'web',
+        device: row.device_id
+          ? {
+              deviceId: row.device_id,
+              deviceName: device?.device_name ?? null,
+              platform: device?.platform ?? null,
+              clientVersion: row.client_version ?? device?.client_version ?? null,
+              minecraftVersion: row.minecraft_version ?? device?.minecraft_version ?? null,
+              replaymodVersion: row.replaymod_version ?? device?.replaymod_version ?? null,
+              revoked: Boolean(device?.revoked_at),
+            }
+          : null,
+        clientVersion: row.client_version ?? null,
+        minecraftVersion: row.minecraft_version ?? null,
+        replaymodVersion: row.replaymod_version ?? null,
+        capturedStartedAt: row.captured_started_at ?? null,
+        capturedEndedAt: row.captured_ended_at ?? null,
+        logIntegrity: row.log_integrity ?? null,
+        recordingAbnormal: row.recording_abnormal === 1,
+        graceUsed: row.grace_used === 1,
       };
     });
 

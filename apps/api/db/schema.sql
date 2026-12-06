@@ -528,6 +528,108 @@ CREATE TABLE IF NOT EXISTS system_settings (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+-- ========== 客户端设备授权（XBed Client Mod） ==========
+-- 玄剑 OAuth 仍是唯一身份来源；设备令牌只代表「某个用户在哪里登录过」，不携带任何管理权限。
+CREATE TABLE IF NOT EXISTS client_devices (
+  device_id          TEXT PRIMARY KEY,              -- 服务端生成的 UUID
+  user_id            INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_name        TEXT    NOT NULL,
+  platform           TEXT,                          -- windows|darwin|linux
+  client_version     TEXT,
+  minecraft_version  TEXT,
+  replaymod_version  TEXT,
+  refresh_family     TEXT    NOT NULL,              -- 刷新令牌家族（重放时整族撤销）
+  created_at         TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_seen_at       TEXT,
+  last_ip            TEXT,
+  revoked_at         TEXT,
+  revoke_reason      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cdev_user ON client_devices(user_id);
+
+-- 刷新令牌：只存 SHA-256 哈希，轮换后旧行标记 used_at
+CREATE TABLE IF NOT EXISTS client_refresh_tokens (
+  token_hash  TEXT PRIMARY KEY,                     -- SHA-256(令牌明文)
+  device_id   TEXT    NOT NULL REFERENCES client_devices(device_id) ON DELETE CASCADE,
+  family      TEXT    NOT NULL,
+  issued_at   TEXT    NOT NULL,
+  expires_at  TEXT    NOT NULL,
+  used_at     TEXT,                                 -- 已被轮换使用的时间
+  revoked_at  TEXT,
+  replaced_by TEXT,                                 -- 轮换后的新 token_hash
+  ip          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_crt_device ON client_refresh_tokens(device_id);
+CREATE INDEX IF NOT EXISTS idx_crt_family ON client_refresh_tokens(family);
+
+-- 访问令牌：只存哈希，短 TTL，可随设备撤销
+CREATE TABLE IF NOT EXISTS client_access_tokens (
+  token_hash   TEXT PRIMARY KEY,
+  device_id    TEXT    NOT NULL REFERENCES client_devices(device_id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  issued_at    TEXT    NOT NULL,
+  expires_at   TEXT    NOT NULL,
+  revoked_at   TEXT,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cat_device ON client_access_tokens(device_id);
+
+-- 客户端登录中间态（浏览器回调页 + 客户端轮询取授权码）
+CREATE TABLE IF NOT EXISTS client_auth_requests (
+  state                 TEXT PRIMARY KEY,
+  code_challenge        TEXT    NOT NULL,
+  code_challenge_method TEXT    NOT NULL DEFAULT 'S256',
+  redirect_uri          TEXT    NOT NULL,
+  device_hint           TEXT,
+  code_enc              TEXT,                        -- AES-256-GCM 加密的玄剑授权码（5 分钟，一次性）
+  status                TEXT    NOT NULL DEFAULT 'pending', -- pending|authorized|claimed
+  ip                    TEXT,
+  created_at            TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  expires_at            TEXT    NOT NULL,
+  claimed_at            TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_car_exp ON client_auth_requests(expires_at);
+
+-- ========== 比赛生命周期事件（XBedSync 上报，客户端增量拉取） ==========
+CREATE TABLE IF NOT EXISTS match_lifecycle_events (
+  seq               INTEGER PRIMARY KEY AUTOINCREMENT, -- 全局单调游标
+  event_id          TEXT    NOT NULL,                 -- 插件生成的 UUID（幂等键）
+  server_key        TEXT    NOT NULL,
+  match_external_id TEXT    NOT NULL,
+  match_id          INTEGER REFERENCES matches(id) ON DELETE SET NULL,
+  event_type        TEXT    NOT NULL,                 -- match.started|participant.joined|participant.left|match.finished|match.abnormal
+  occurred_at       TEXT    NOT NULL,                 -- 服务器 UTC
+  arena             TEXT,
+  arena_display     TEXT,
+  mode              TEXT,
+  match_status      TEXT,
+  abnormal          INTEGER NOT NULL DEFAULT 0,
+  participant_game_ids TEXT,                          -- JSON 数组
+  data              TEXT,
+  created_at        TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lifecycle_event ON match_lifecycle_events(server_key, event_id);
+CREATE INDEX IF NOT EXISTS idx_lifecycle_match ON match_lifecycle_events(match_id);
+CREATE INDEX IF NOT EXISTS idx_lifecycle_seq ON match_lifecycle_events(seq);
+
+-- ========== 证据提交意向（ReplayMod 切片等待） ==========
+CREATE TABLE IF NOT EXISTS evidence_intents (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_id      INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind          TEXT    NOT NULL,                   -- replay|latest_log
+  device_id     TEXT REFERENCES client_devices(device_id),
+  declared_at   TEXT    NOT NULL,
+  deadline_at   TEXT    NOT NULL,                   -- 服务端按 ended_at + 配置计算
+  grace_until   TEXT    NOT NULL,
+  estimated_bytes INTEGER,
+  note          TEXT,
+  fulfilled_evidence_id INTEGER REFERENCES match_evidence(id),
+  created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE(match_id, user_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_eintent_match ON evidence_intents(match_id);
+
 -- ========== 默认数据 ==========
 INSERT OR IGNORE INTO system_settings(key, value) VALUES
   ('site_name', 'XBed 玄剑起床战争挑战赛'),
@@ -538,4 +640,8 @@ INSERT OR IGNORE INTO system_settings(key, value) VALUES
   ('team_min_members', '2'),
   ('team_max_members', '10'),
   ('upload_max_latest_log_mb', '20'),
-  ('upload_max_mcpr_mb', '300');
+  ('upload_max_mcpr_mb', '300'),
+  ('evidence_grace_minutes', '30'),
+  ('client_access_ttl_minutes', '30'),
+  ('client_refresh_ttl_days', '30'),
+  ('lifecycle_event_retention_hours', '72');

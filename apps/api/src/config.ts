@@ -43,6 +43,8 @@ export interface OAuthConfig {
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+  /** 客户端（Mod）设备授权用的回调：浏览器登录后回到本服务，再把授权码交给客户端 */
+  clientRedirectUri: string;
   scope: string;
   /** clientId 与 clientSecret 均已配置 */
   configured: boolean;
@@ -175,6 +177,9 @@ export function createConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       clientId,
       clientSecret,
       redirectUri: (env.XUANJIAN_REDIRECT_URI || `${publicOrigin}/api/auth/callback`).trim(),
+      clientRedirectUri: (
+        env.XUANJIAN_CLIENT_REDIRECT_URI || `${publicOrigin}/api/client/auth/callback`
+      ).trim(),
       scope: (env.XUANJIAN_SCOPE || 'read:user read:member').trim(),
       configured: Boolean(clientId && clientSecret),
     },

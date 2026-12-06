@@ -172,6 +172,18 @@ export interface MatchEvidenceRow {
   is_late: number;
   verified: number;
   note: string | null;
+  /** 上传来源：web（网页上传）/ client（XBed Client Mod 自动上传） */
+  source: string;
+  device_id: string | null;
+  client_version: string | null;
+  minecraft_version: string | null;
+  replaymod_version: string | null;
+  captured_started_at: string | null;
+  captured_ended_at: string | null;
+  log_integrity: string | null;
+  recording_abnormal: number;
+  intent_id: number | null;
+  grace_used: number;
 }
 
 export interface PointTransactionRow {

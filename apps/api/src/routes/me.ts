@@ -9,6 +9,8 @@ import type {
   UserRow,
 } from '../db/models.js';
 import { errors } from '../lib/errors.js';
+import { writeAudit } from '../lib/audit.js';
+import { revokeDevice } from '../lib/deviceAuth.js';
 import { hashVerificationCode, randomCode, verifyVerificationCode } from '../lib/crypto.js';
 import { verificationCodeEmail, sendMail } from '../lib/mailer.js';
 import { listNotifications, unreadNotificationCount } from '../lib/notifications.js';
@@ -407,6 +409,74 @@ export function createMeRouter(ctx: AppContext): Router {
         .run(user.id, ...body.ids).changes;
     }
     res.status(200).json({ ok: true, updated, unread: unreadNotificationCount(db, user.id) });
+  });
+
+  // ---------- 授权设备（XBed Client Mod 登录过的设备） ----------
+
+  router.get('/devices', (req, res) => {
+    const user = req.auth!.user;
+    const rows = db
+      .prepare(
+        `SELECT device_id, device_name, platform, client_version, minecraft_version,
+                replaymod_version, created_at, last_seen_at, last_ip, revoked_at, revoke_reason
+         FROM client_devices
+         WHERE user_id = ?
+         ORDER BY CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END, COALESCE(last_seen_at, created_at) DESC`,
+      )
+      .all(user.id) as Array<{
+      device_id: string;
+      device_name: string;
+      platform: string | null;
+      client_version: string | null;
+      minecraft_version: string | null;
+      replaymod_version: string | null;
+      created_at: string;
+      last_seen_at: string | null;
+      last_ip: string | null;
+      revoked_at: string | null;
+      revoke_reason: string | null;
+    }>;
+
+    res.status(200).json({
+      devices: rows.map((row) => ({
+        deviceId: row.device_id,
+        deviceName: row.device_name,
+        platform: row.platform,
+        clientVersion: row.client_version,
+        minecraftVersion: row.minecraft_version,
+        replaymodVersion: row.replaymod_version,
+        createdAt: row.created_at,
+        lastSeenAt: row.last_seen_at,
+        lastIp: row.last_ip,
+        revokedAt: row.revoked_at,
+        revokeReason: row.revoke_reason,
+        status: row.revoked_at ? 'revoked' : 'active',
+      })),
+    });
+  });
+
+  router.delete('/devices/:deviceId', (req, res) => {
+    const user = req.auth!.user;
+    const deviceId = String(req.params.deviceId ?? '').trim();
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(deviceId)) throw errors.invalidRequest('设备标识格式不正确');
+
+    const row = db
+      .prepare('SELECT device_id, user_id, revoked_at FROM client_devices WHERE device_id = ?')
+      .get(deviceId) as { device_id: string; user_id: number; revoked_at: string | null } | undefined;
+    if (!row || row.user_id !== user.id) throw errors.notFound('设备不存在');
+
+    if (!row.revoked_at) {
+      revokeDevice(db, deviceId, 'user_revoked');
+      writeAudit(db, {
+        actorUserId: user.id,
+        actorXuanjianId: user.xuanjian_user_id,
+        action: 'client.device_revoked',
+        targetType: 'client_device',
+        targetId: deviceId,
+        ip: req.ip ?? null,
+      });
+    }
+    res.status(200).json({ ok: true, deviceId, status: 'revoked' });
   });
 
   return router;

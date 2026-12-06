@@ -216,6 +216,152 @@ X-XBed-Signature: <hex>                # HMAC-SHA256
 ### GET `/ingest/ping`
 返回 `{ ok: true, server: "s1", time }`，用于插件联调。
 
+### POST `/ingest/events`（比赛生命周期事件）
+认证头与签名串与 `/ingest/match` 完全一致（`PATH` 为 `/api/ingest/events`）。
+
+请求体：
+```json
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "eventId": "e-2b7f0f26-...-uuid",
+      "type": "match.started",
+      "matchId": "m-3f2c8a1e-...-uuid",
+      "occurredAt": "2026-11-08T12:00:00.000Z",
+      "arena": "castle",
+      "arenaDisplay": "城堡争夺",
+      "mode": "4v4v4v4",
+      "participants": ["Steve", "Alex"],
+      "participantCount": 2
+    },
+    {
+      "eventId": "e-...",
+      "type": "match.finished",
+      "matchId": "m-3f2c8a1e-...-uuid",
+      "occurredAt": "2026-11-08T12:18:00.000Z",
+      "abnormal": false
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `type` | `match.started` / `participant.joined` / `participant.left` / `match.finished` / `match.abnormal` |
+| `eventId` | 插件生成，8–128 字符；同一 `eventId` 重复上报按幂等处理 |
+| `matchId` | 插件生成的比赛外部 ID，与 `/ingest/match` 的 `matchId` 同值；先到的事件会建一条 `state='live'` 占位比赛 |
+| `occurredAt` | UTC ISO8601，服务端以该时间匹配赛季 |
+| `participantGameId` / `participants` | 单个玩家 / 开赛时参赛者名单（用于事件可见性归属） |
+| `abnormalReason` / `data` | 异常原因 / 附加字段（原样存 JSON） |
+
+响应：`{ "ok": true, "accepted": 2, "duplicates": 0, "ignored": 0, "matches": 1 }`
+
+- 同一 `(serverKey, eventId)` 重复 → 计入 `duplicates`，不重复写入；
+- `match.started` / `match.finished` / `match.abnormal` **不改变比赛状态**，只补时间与原因，正式赛果仍由 `/ingest/match` 写入；
+- `/ingest/match` 遇到生命周期占位行时不再返回 `duplicate`，而是补齐赛果（响应 `finalized: true`）。
+
+## 客户端（XBed Client Mod）
+
+客户端不嵌任何密钥：以**公共客户端 + PKCE(S256)** 走玄剑 OAuth，服务端只下发 opaque 设备令牌（`access` 短期、`refresh` 轮换，库里只存 SHA-256 哈希）。设备令牌固定 `level=0`，不继承管理员权限。
+
+### 授权流程
+
+1. `POST /api/client/auth/start`
+```json
+{ "codeChallenge": "<base64url(sha256(verifier))>", "codeChallengeMethod": "S256", "deviceHint": "Windows 11 台式机" }
+```
+→ `{ "ok": true, "state": "...", "authorizeUrl": "https://xbed.xuanjian.top/api/client/auth/callback?...", "expiresAt": "...", "pollIntervalSeconds": 2 }`
+
+2. 客户端用系统浏览器打开 `authorizeUrl`，用户在玄剑完成登录授权。
+
+3. 回调页 `GET /api/client/auth/callback?code&state` 返回静态 HTML「授权已确认」，**不下发任何令牌**。
+
+4. `POST /api/client/auth/poll`
+```json
+{ "state": "...", "codeVerifier": "<原始 verifier>", "device": { "name": "我的电脑", "platform": "windows", "clientVersion": "1.0.0", "minecraftVersion": "1.8.9", "replaymodVersion": "2.6.13" } }
+```
+- 未授权：`200 { "status": "pending" }`
+- 成功：
+```json
+{ "status": "authorized", "deviceId": "...", "accessToken": "...", "accessExpiresAt": "...",
+  "refreshToken": "...", "refreshExpiresAt": "...",
+  "user": { "id": 1, "username": "morzane", "nickname": "蓦然", "gameId": "Morzane123", "avatar": null } }
+```
+- `state` 已被兑换/过期 → 409 / 400；非玄剑公会成员（`is_member !== true`）或 `level === -1` → 403。
+
+### 令牌
+
+- `Authorization: Bearer <accessToken>`，有效期默认 30 分钟（`client_access_ttl_minutes`）。
+- `POST /api/client/auth/refresh` `{ "refreshToken": "...", "device": {...} }` → 新一对令牌；旧 refresh 立即失效。
+- **重放检测**：已使用过的 refresh 再次出现 → 撤销该设备整族令牌，返回 401「刷新令牌已被使用，设备令牌已全部撤销，请重新登录」。
+- `POST /api/client/auth/logout`（Bearer）→ 撤销当前设备。
+
+### GET `/api/client/me`
+```json
+{ "ok": true, "user": { "id": 1, "username": "morzane", "nickname": "蓦然", "gameId": "Morzane123" },
+  "device": { "deviceId": "...", "deviceName": "我的电脑", "platform": "windows" },
+  "limits": { "accessMinutes": 30, "refreshDays": 30 } }
+```
+
+### GET `/api/client/matches/events?cursor=0&limit=100`
+```json
+{
+  "ok": true, "cursor": 42, "hasMore": false, "serverTime": "2026-11-08T12:00:00.000Z",
+  "snapshot": true,
+  "events": [
+    { "seq": 41, "eventId": "e-...", "eventType": "match.started", "matchId": "m-...",
+      "serverKey": "s1", "occurredAt": "...", "arena": "castle", "arenaDisplay": "城堡争夺",
+      "mode": "4v4v4v4", "matchStatus": "live", "abnormal": false,
+      "participantGameIds": ["Steve", "Alex"] }
+  ]
+}
+```
+- 只返回与当前用户相关的事件（`participantGameIds` 命中其游戏 ID，或该比赛 `match_players` 已关联到他）；
+- 按 `seq` 升序严格递增、可重复读取；`cursor` 传上次响应的 `cursor`；
+- 事件保留 `lifecycle_event_retention_hours`（默认 72 小时）；
+- `cursor=0`（首次连接）额外返回 `snapshot: true` 与进行中比赛的快照伪事件（`seq: 0`、`eventId: "snapshot-<id>"`），用于客户端补状态；
+- 不接受客户端传入 `userId`，身份完全来自设备令牌。
+
+### POST `/api/client/matches/:id/evidence-intent`
+```json
+{ "kind": "replay", "estimatedBytes": 52428800, "note": "ReplayMod 渲染中" }
+```
+→ `{ "ok": true, "intent": { "kind": "replay", "deadlineAt": "...", "graceUntil": "..." } }`
+
+用于 ReplayMod 切片/压缩导致的延迟：在截止前登记意向，宽限期（`evidence_grace_minutes`，默认 30 分钟）内提交按 `grace_used=1` 记录，不算逾期。
+
+### POST `/api/client/matches/:id/evidence/log` · `/evidence/replay`
+`multipart/form-data`，字段名 `file`；大小上限同网页上传（日志 20MB / 回放 300MB）。
+
+可选头（客户端自报，服务端只记录不据此判逾期）：
+```
+X-XBed-Captured-Start: 2026-11-08T12:00:00.000Z
+X-XBed-Captured-End:   2026-11-08T12:18:00.000Z
+X-XBed-Log-Integrity:  ok | truncated | missing_headers
+X-XBed-Recording-Abnormal: 0 | 1
+```
+
+响应结构同网页上传，额外返回 `source: "client"`。逾期判定只看服务端记录的 `matches.ended_at + evidence_deadline_minutes`。
+
+### GET `/api/client/matches/:id/evidence`
+与 `/api/me/matches/:id/evidence` 结构一致，额外返回 `source` 与 `intent`（`graceUntil` / `fulfilled`）。
+
+## 个人中心：授权设备
+
+### GET `/me/devices`
+```json
+{ "devices": [
+  { "deviceId": "...", "deviceName": "我的电脑", "platform": "windows",
+    "clientVersion": "1.0.0", "minecraftVersion": "1.8.9", "replaymodVersion": "2.6.13",
+    "createdAt": "...", "lastSeenAt": "...", "lastIp": "1.2.3.4",
+    "revokedAt": null, "revokeReason": null, "status": "active" }
+] }
+```
+
+### DELETE `/me/devices/:deviceId`
+撤销后该设备的 access/refresh 立即失效（下一次请求 401）；撤销他人设备返回 404。写审计 `client.device_revoked`。
+
 ## 错误码
 
 | code | HTTP | 说明 |

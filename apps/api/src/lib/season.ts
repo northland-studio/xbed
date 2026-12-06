@@ -69,3 +69,27 @@ export function countRegistrations(db: DB, seasonId: number): number {
     .get(seasonId) as { c: number };
   return row.c;
 }
+
+/**
+ * 按比赛开始时间自动匹配赛季：state='running' 且 startedAt ∈ [start_at, end_at]
+ * （start_at/end_at 为空视为不限）。匹配不到则 season_id=NULL 并标记 abnormal(no_season)。
+ */
+export function matchSeasonByStartAt(
+  db: DB,
+  startedAt: string | null | undefined,
+): SeasonRow | null {
+  if (!startedAt) return null;
+  const startTime = Date.parse(startedAt);
+  if (!Number.isFinite(startTime)) return null;
+  const running = db
+    .prepare(
+      "SELECT * FROM seasons WHERE state = 'running' ORDER BY COALESCE(start_at, created_at) DESC, id DESC",
+    )
+    .all() as SeasonRow[];
+  for (const season of running) {
+    if (season.start_at && Date.parse(season.start_at) > startTime) continue;
+    if (season.end_at && Date.parse(season.end_at) < startTime) continue;
+    return season;
+  }
+  return null;
+}

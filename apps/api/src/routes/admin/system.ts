@@ -40,6 +40,11 @@ const SETTINGS_WHITELIST = new Set([
   'team_max_members',
   'upload_max_latest_log_mb',
   'upload_max_mcpr_mb',
+  // XBed Client Mod（客户端自动上传）相关
+  'evidence_grace_minutes',
+  'client_access_ttl_minutes',
+  'client_refresh_ttl_days',
+  'lifecycle_event_retention_hours',
   // 非敏感 SMTP 键可通过通用设置接口更新（密码仍走 /admin/settings/smtp）
   'smtp_host',
   'smtp_port',

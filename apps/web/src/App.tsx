@@ -13,6 +13,7 @@ import { AnnouncementsPage, AnnouncementDetailPage } from './pages/Announcements
 import { LoginPage } from './pages/Login';
 import { AuthCallbackPage } from './pages/AuthCallback';
 import { MePage } from './pages/Me';
+import { DevicesPage } from './pages/Devices';
 import { NotificationsPage } from './pages/Notifications';
 import { TeamsPage } from './pages/Teams';
 import { AppealsPage } from './pages/Appeals';
@@ -52,6 +53,7 @@ export function App() {
         <Route path="login" element={<LoginPage />} />
         <Route path="auth/callback" element={<AuthCallbackPage />} />
         <Route path="me" element={<MePage />} />
+        <Route path="me/devices" element={<DevicesPage />} />
         <Route path="me/notifications" element={<NotificationsPage />} />
         <Route path="me/teams" element={<TeamsPage />} />
         <Route path="me/appeals" element={<AppealsPage />} />

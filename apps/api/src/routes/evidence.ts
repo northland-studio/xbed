@@ -18,7 +18,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { asyncRoute } from '../middleware/error.js';
 import { rateLimit } from '../middleware/rateLimit.js';
 
-function loadMatch(ctxContext: AppContext, matchId: number): MatchRow {
+export function loadMatch(ctxContext: AppContext, matchId: number): MatchRow {
   const match = ctxContext.db.prepare('SELECT * FROM matches WHERE id = ?').get(matchId) as
     | MatchRow
     | undefined;
@@ -26,7 +26,7 @@ function loadMatch(ctxContext: AppContext, matchId: number): MatchRow {
   return match;
 }
 
-function evidenceDeadline(ctxContext: AppContext, match: MatchRow): string | null {
+export function evidenceDeadline(ctxContext: AppContext, match: MatchRow): string | null {
   if (!match.ended_at) return null;
   const minutes = getSettingNumber(
     ctxContext.db,
@@ -36,7 +36,7 @@ function evidenceDeadline(ctxContext: AppContext, match: MatchRow): string | nul
   return addMinutes(match.ended_at, minutes);
 }
 
-function isParticipant(ctxContext: AppContext, matchId: number, userId: number): boolean {
+export function isParticipant(ctxContext: AppContext, matchId: number, userId: number): boolean {
   const row = ctxContext.db
     .prepare('SELECT id FROM match_players WHERE match_id = ? AND user_id = ? LIMIT 1')
     .get(matchId, userId) as { id: number } | undefined;
@@ -59,7 +59,7 @@ function ensureParticipant(ctxContext: AppContext) {
   };
 }
 
-function upsertSubmissionState(
+export function upsertSubmissionState(
   ctxContext: AppContext,
   kind: EvidenceKind,
   matchId: number,

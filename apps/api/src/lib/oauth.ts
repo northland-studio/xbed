@@ -37,13 +37,22 @@ export interface MemberResult {
   reason?: string;
 }
 
+export interface ExchangeOptions {
+  /** 公共客户端（PKCE）用：授权码校验串 */
+  codeVerifier?: string;
+  /** 覆盖 redirect_uri（客户端设备授权用另一条回调） */
+  redirectUri?: string;
+  /** 公共客户端不带 client_secret */
+  publicClient?: boolean;
+}
+
 /**
  * OAuth 客户端抽象：生产使用 createXuanjianOAuthClient()，
  * 测试可注入 MockOAuthClient，避免依赖真实 client_secret / 网络。
  */
 export interface OAuthClient {
-  authorizeUrl(state: string): string;
-  exchangeCode(code: string): Promise<TokenSet>;
+  authorizeUrl(state: string, options?: { redirectUri?: string }): string;
+  exchangeCode(code: string, options?: ExchangeOptions): Promise<TokenSet>;
   verify(accessToken: string): Promise<VerifyResult>;
   fetchUserInfo(accessToken: string): Promise<Partial<XuanjianUser>>;
   fetchMember(accessToken: string): Promise<MemberResult>;
@@ -158,17 +167,23 @@ async function fetchJson(
 export function createXuanjianOAuthClient(config: AppConfig): OAuthClient {
   const base = config.oauth.providerUrl.replace(/\/+$/, '');
 
-  const tokenRequest = async (payload: Record<string, unknown>): Promise<TokenSet> => {
-    const { status, body } = await fetchJson(`${base}/api/oauth/token`, {
+  const tokenRequest = async (
+    payload: Record<string, unknown>,
+    options: { publicClient?: boolean; codeVerifier?: string } = {},
+  ): Promise<TokenSet> => {
+    const body: Record<string, unknown> = {
+      ...payload,
+      client_id: config.oauth.clientId,
+    };
+    // 公共客户端（桌面/Mod）没有 client_secret，靠 PKCE 校验授权码
+    if (!options.publicClient) body.client_secret = config.oauth.clientSecret;
+    if (options.codeVerifier) body.code_verifier = options.codeVerifier;
+    const { status, body: responseBody } = await fetchJson(`${base}/api/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        client_id: config.oauth.clientId,
-        client_secret: config.oauth.clientSecret,
-      }),
+      body: JSON.stringify(body),
     });
-    const data = body?.data ?? body;
+    const data = responseBody?.data ?? responseBody;
     if (status >= 400 || !data?.access_token) {
       const detail = data?.error || data?.message || `HTTP ${status}`;
       throw new Error(`玄剑 OAuth token 交换失败: ${String(detail)}`);
@@ -177,22 +192,25 @@ export function createXuanjianOAuthClient(config: AppConfig): OAuthClient {
   };
 
   return {
-    authorizeUrl(state: string): string {
+    authorizeUrl(state: string, options: { redirectUri?: string } = {}): string {
       const params = new URLSearchParams({
         client_id: config.oauth.clientId,
-        redirect_uri: config.oauth.redirectUri,
+        redirect_uri: options.redirectUri ?? config.oauth.redirectUri,
         response_type: 'code',
         scope: config.oauth.scope,
         state,
       });
       return `${base}/api/oauth/authorize?${params.toString()}`;
     },
-    exchangeCode(code: string): Promise<TokenSet> {
-      return tokenRequest({
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: config.oauth.redirectUri,
-      });
+    exchangeCode(code: string, options: ExchangeOptions = {}): Promise<TokenSet> {
+      return tokenRequest(
+        {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: options.redirectUri ?? config.oauth.redirectUri,
+        },
+        { publicClient: options.publicClient, codeVerifier: options.codeVerifier },
+      );
     },
     async verify(accessToken: string): Promise<VerifyResult> {
       const { status, body } = await fetchJson(`${base}/api/oauth/verify`, {
@@ -250,11 +268,12 @@ export class MockOAuthClient implements OAuthClient {
     this.user = user;
   }
 
-  authorizeUrl(state: string): string {
-    return `https://mock-oauth.local/api/oauth/authorize?state=${encodeURIComponent(state)}&client_id=mock`;
+  authorizeUrl(state: string, options: { redirectUri?: string } = {}): string {
+    const redirect = options.redirectUri ?? 'http://127.0.0.1:3939/api/auth/callback';
+    return `https://mock-oauth.local/api/oauth/authorize?state=${encodeURIComponent(state)}&client_id=mock&redirect_uri=${encodeURIComponent(redirect)}`;
   }
 
-  async exchangeCode(code: string): Promise<TokenSet> {
+  async exchangeCode(code: string, _options?: ExchangeOptions): Promise<TokenSet> {
     if (code !== 'mock-code' && !code.startsWith('mock-code')) {
       throw new Error('mock 授权码无效');
     }
